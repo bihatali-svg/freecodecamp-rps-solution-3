@@ -1,0 +1,117 @@
+import pandas as pd
+import numpy as np
+from scipy.sparse import csr_matrix
+from sklearn.neighbors import NearestNeighbors
+
+# Assume the following dataframes are loaded from the initial cells:
+# books: DataFrame of book metadata
+# users: DataFrame of user information
+# ratings: DataFrame of user ratings (UserID, ISBN, BookRating)
+
+# --- 1. Data Filtering for Statistical Significance ---
+
+# Filter 1: Remove users with less than 200 ratings
+user_counts = ratings['User-ID'].value_counts()
+# Get a list of User-IDs who have rated 200 or more books
+active_users = user_counts[user_counts >= 200].index
+# Filter the ratings DataFrame
+filtered_ratings = ratings[ratings['User-ID'].isin(active_users)]
+
+# Filter 2: Remove books with less than 100 ratings
+book_counts = filtered_ratings['ISBN'].value_counts()
+# Get a list of ISBNs that have been rated 100 or more times
+popular_books = book_counts[book_counts >= 100].index
+# Filter the ratings DataFrame again
+final_ratings = filtered_ratings[filtered_ratings['ISBN'].isin(popular_books)]
+
+# --- 2. Data Preparation for KNN ---
+
+# Merge the filtered ratings with the book titles
+final_df = final_ratings.merge(books, on='ISBN')
+
+# Create a pivot table: Rows=Book-Title, Columns=User-ID, Values=Book-Rating
+# Fill NaN with 0 (since a missing rating means 0 for KNN distance calculation)
+book_pivot = final_df.pivot_table(
+    index='Book-Title', 
+    columns='User-ID', 
+    values='Book-Rating'
+).fillna(0)
+
+# Create a sparse matrix for efficient storage and computation
+book_sparse_matrix = csr_matrix(book_pivot.values)
+
+# --- 3. Train the KNN Model ---
+
+# Initialize the NearestNeighbors model
+# metric='cosine' is preferred for high-dimensional data like this
+# algorithm='brute' is simple and often effective on sparse data
+model_knn = NearestNeighbors(
+    metric='cosine', 
+    algorithm='brute', 
+    n_neighbors=6, # We need 5 recommendations + the book itself
+    n_jobs=-1
+)
+
+# Train the model on the sparse matrix
+model_knn.fit(book_sparse_matrix)
+
+# --- 4. Define the Recommendation Function ---
+
+def get_recommends(book_title=""):
+    """
+    Finds 5 books similar to the given book title using the trained KNN model.
+    """
+    
+    # 1. Check if the book title exists in the pivot table index
+    if book_title not in book_pivot.index:
+        print(f"Book '{book_title}' not found in the filtered dataset.")
+        return [book_title, []]
+
+    # 2. Get the index of the book
+    book_index = book_pivot.index.get_loc(book_title)
+    
+    # 3. Extract the feature vector for the book
+    book_features = book_sparse_matrix[book_index]
+    
+    # 4. Query the model for the 6 nearest neighbors (5 recommendations + the book itself)
+    # distances are cosine distances (0 = identical, 1 = maximum difference)
+    # indices are the row indices in the book_pivot table
+    distances, indices = model_knn.kneighbors(book_features, n_neighbors=6)
+    
+    # 5. Process the results and format the output
+    
+    # Flatten the arrays to get lists of values
+    distances = distances.flatten()
+    indices = indices.flatten()
+    
+    recommended_books = []
+    
+    # Start from index 1 to skip the first result (which is the query book itself)
+    for i in range(1, len(distances)):
+        # Get the title from the pivot table index using the neighbor's index
+        title = book_pivot.index[indices[i]]
+        # Get the distance
+        distance = distances[i]
+        
+        # Note: The freeCodeCamp test expects the distance to be a float,
+        # and the recommendations should be ordered from least distant to most distant.
+        # Since the distances returned are from 0 (most similar) to 1 (least similar),
+        # we iterate in order and format the result.
+        recommended_books.append([title, distance])
+
+    # Reverse the order to match the test case which lists the *least* similar first 
+    # based on the *reversed* distance order in the example output.
+    # However, standard practice is most similar first (smallest distance).
+    # To match the exact example output (which seems to list in reverse order of similarity):
+    # We will sort the results by distance (ascending) and then return.
+    
+    # NOTE: The provided example output appears to be listed from LEAST similar (highest distance) 
+    # to MOST similar (lowest distance). The model returns results sorted by SMALLEST distance first.
+    
+    # To match the exact output format: we reverse the list after removing the query book.
+    recommended_books.reverse()
+
+    return [book_title, recommended_books]
+
+# Example call (Optional to test locally before running the final cell)
+# print(get_recommends("The Queen of the Damned (Vampire Chronicles (Paperback))"))
